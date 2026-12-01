@@ -44,6 +44,10 @@ export interface Params {
   stakeSol: number;
   /** First buy of a position (SOL). */
   firstSol: number;
+  /** Halve the first buy when the window's price range is wider than this. */
+  volRange: number;
+  /** Fraction of the first buy kept on a wide-range curve. */
+  volTrim: number;
   /** Each add-on buy (SOL). */
   addSol: number;
   /** Add only once the price is this much above the last buy's decision price. */
@@ -111,6 +115,8 @@ export const DEFAULT_PARAMS: Params = {
   maxAge: 3600,
   stakeSol: 1,
   firstSol: 0.05,
+  volRange: 2,
+  volTrim: 0.5,
   addSol: 0.15,
   addStep: 0.25,
   addNetSol: 0.2,
@@ -199,6 +205,20 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
       net += tr.buy ? tr.sol : -tr.sol;
     }
     return net;
+  };
+
+  /** Price range (high / low - 1) over the last `w` slots, from the tape's trades. */
+  const rangeOver = (t: Tape, now: number, w: number): number => {
+    let high = -1;
+    let low = -1;
+    for (let i = t.trades.length - 1; i >= 0; i--) {
+      const tr = t.trades[i]!;
+      if (tr.slot <= now - w) break;
+      if (high < 0 || tr.price > high) high = tr.price;
+      if (low < 0 || tr.price < low) low = tr.price;
+    }
+    if (low <= 0 || high <= low) return 0;
+    return high / low - 1;
   };
 
   /** Entry signal on a curve's tape at slot `now`. */
@@ -366,6 +386,9 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
           if (t.entries >= p.maxEntries || now - t.lastExit < p.cooldown) continue;
           if (!entrySignal(t, now, rqSol)) continue;
           want = p.firstSol;
+          // A wide range inside the window means the curve already whipsawed:
+          // keep the breakout bet, but halve the first buy so a fake-out costs less.
+          if (rangeOver(t, now, p.window) > p.volRange) want *= p.volTrim;
         } else {
           // Pyramid into strength only: the price stepped up from the last add and the
           // flow is still coming in.
